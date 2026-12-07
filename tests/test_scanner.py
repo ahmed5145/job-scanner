@@ -101,6 +101,15 @@ class PollerTests(unittest.TestCase):
         self.assertEqual(p.call_count, 1)  # nothing older than the window: one page is enough
         self.assertEqual((pollers.wd_days_ago("Posted 30+ Days Ago"), pollers.wd_days_ago("Posted Today")), (31, 0))
 
+    def test_workday_page_posted_today_reads_the_next_page(self):
+        rows = [{"title": f"Software Engineer {i}", "externalPath": f"/job/x/SE_R{i}", "postedOn": "Posted Today"}
+                for i in range(20)]
+        b = {"company": "Acme", "ats": "workday", "wd_host": "acme.wd12", "wd_tenant": "acme", "wd_site": "Ext"}
+        with mock.patch.object(pollers.http, "post_json",
+                               side_effect=[Resp({"jobPostings": rows}), Resp({"jobPostings": rows[:2]})]) as p:
+            pollers.workday(b)
+        self.assertEqual(p.call_count, 2)
+
     def test_errors_propagate(self):
         with mock.patch.object(pollers.http, "get", side_effect=http_error(404)):
             with self.assertRaises(requests.HTTPError):

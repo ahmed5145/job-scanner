@@ -159,6 +159,11 @@ def wd_days_ago(text: str) -> int | None:
     return int(m.group(0)) + (1 if "+" in t else 0) if m else None
 
 
+def _days_or_old(d):
+    """A missing date counts as old (99 days); 0 ("Posted Today") stays 0."""
+    return 99 if d is None else d
+
+
 def workday(b: dict, pace=None) -> list[dict]:
     """Newest postings matching searchText "engineer", up to WD_PAGES pages; stops
     early on a short page or a page older than WD_WINDOW_DAYS. `pace` (a
@@ -187,7 +192,7 @@ def workday(b: dict, pace=None) -> list[dict]:
             out.append(posting(b, j.get("title", ""), f"https://{host}.myworkdayjobs.com/{site}{ext}" if ext else "",
                                j.get("locationsText", ""), m.group(1) if m else ext, days_ago_date(days),
                                posted_at_approx=True))
-        if len(rows) < WD_PAGE_SIZE or all((wd_days_ago(j.get("postedOn")) or 99) > WD_WINDOW_DAYS for j in rows):
+        if len(rows) < WD_PAGE_SIZE or all(_days_or_old(wd_days_ago(j.get("postedOn"))) > WD_WINDOW_DAYS for j in rows):
             break
     return out
 
