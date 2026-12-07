@@ -12,7 +12,7 @@ The code in this repository is MIT (see `LICENSE`). The data is not:
 
 When you reuse or redistribute the data, credit both sources and link the licence, for example:
 
-> Job board list and postings from job-scanner (https://github.com/OWNER/job-scanner), CC BY 4.0, including the
+> Job board list and postings from job-scanner (https://github.com/ahmed5145/job-scanner), CC BY 4.0, including the
 > career-ops employer registry by Santiago Fernández de Valderrama and the career-ops contributors, CC BY 4.0.
 
 Say if you changed the data. Don't add terms or technical measures that stop others from doing what CC BY 4.0

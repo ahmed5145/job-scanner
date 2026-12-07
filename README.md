@@ -97,13 +97,13 @@ A posting:
 ### Using it
 
 ```sh
-curl -sL https://github.com/OWNER/job-scanner/releases/download/snapshot/postings.jsonl.gz | gunzip | head
-curl -sL https://github.com/OWNER/job-scanner/releases/download/snapshot/manifest.json
+curl -sL https://github.com/ahmed5145/job-scanner/releases/download/snapshot/postings.jsonl.gz | gunzip | head
+curl -sL https://github.com/ahmed5145/job-scanner/releases/download/snapshot/manifest.json
 ```
 
 ```python
 import gzip, json, urllib.request
-url = "https://github.com/OWNER/job-scanner/releases/download/snapshot/postings.jsonl.gz"
+url = "https://github.com/ahmed5145/job-scanner/releases/download/snapshot/postings.jsonl.gz"
 rows = [json.loads(x) for x in gzip.decompress(urllib.request.urlopen(url).read()).splitlines()]
 new_grad = [r for r in rows if r["match"] == "strong"]
 ```

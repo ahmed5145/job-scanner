@@ -8,7 +8,7 @@ import requests
 from . import __version__
 
 # Set SCANNER_REPO_URL in the workflow to the public repository's URL.
-REPO_URL = os.environ.get("SCANNER_REPO_URL", "https://github.com/OWNER/job-scanner")
+REPO_URL = os.environ.get("SCANNER_REPO_URL", "https://github.com/ahmed5145/job-scanner")
 USER_AGENT = f"job-scanner/{__version__} (+{REPO_URL}; open dataset of entry-level software job postings)"
 TIMEOUT = 25
 
