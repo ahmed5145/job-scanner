@@ -28,10 +28,9 @@ from concurrent.futures import ThreadPoolExecutor
 
 GLOBAL_CAP = 32
 PER_HOST = 4
-# Concurrent Workday polls per runner. Measured on GitHub-hosted runners the
-# Workday 429s are per source IP (the runner's), not per tenant or per wdN
-# cluster: 87% of polls were throttled even one at a time, so the default stays
-# 1. A runner on another network can raise it with SCANNER_WORKDAY_CAP.
+# Concurrent Workday polls per runner when Workday goes through this pool. The
+# scan workflow doesn't do that any more: the Workday job (wdjob.py) paces
+# Workday per cluster instead. Kept for other callers; SCANNER_WORKDAY_CAP raises it.
 WORKDAY_CAP = max(1, int(os.environ.get("SCANNER_WORKDAY_CAP", "1") or 1))
 # Concurrent polls per family on one runner. The JSON APIs ran at these levels
 # with no 429s on a 540-board live sample (2026-12-07); the throttle breaker

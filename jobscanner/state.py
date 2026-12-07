@@ -8,6 +8,8 @@
 - EMPTY_FLAG good polls in a row with 0 jobs flags the board (it keeps being polled).
 
 - A poll the throttle breaker skipped (no request sent) changes nothing but last_skipped.
+- A Workday board whose cluster refuses GitHub's runners is not called at all:
+  needs_other_ip names the cluster, and nothing else changes. A later real poll clears it.
 """
 
 import json
@@ -38,6 +40,7 @@ def record(state: dict, key: str, ok: bool, n_jobs: int | None, status: int | No
     if skipped:
         s["last_skipped"] = now
         return s
+    s.pop("needs_other_ip", None)
     s.setdefault("first_polled", now)
     s["last_polled"] = now
     if ok:
@@ -51,6 +54,13 @@ def record(state: dict, key: str, ok: bool, n_jobs: int | None, status: int | No
             s["retired"] = f"HTTP {status} on {RETIRE_AFTER} polls in a row ({now})"
     else:
         s["last_failed"] = now
+    return s
+
+
+def note_needs_other_ip(state: dict, key: str, cluster: str, now: str) -> dict:
+    """Not called this run: the board's Workday cluster refuses GitHub's runner IPs."""
+    s = state.setdefault(key, {})
+    s["needs_other_ip"] = cluster or "?"
     return s
 
 

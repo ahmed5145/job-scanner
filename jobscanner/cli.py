@@ -1,6 +1,7 @@
 """job-scanner command line.
 
-  python -m jobscanner poll  --shard 3 --shards 16 --out out/      # poll one shard
+  python -m jobscanner poll  --shard 3 --shards 16 --out out/      # poll one shard (every ATS but Workday)
+  python -m jobscanner poll-workday --out out/                      # every Workday board, paced per cluster
   python -m jobscanner merge --shards 16 --in out/ --previous prev/postings.jsonl.gz \
                              --state prev/boards-state.json --publish publish/
   python -m jobscanner import-registry <career-ops>/employers      # -> boards/registry.ndjson
@@ -18,6 +19,7 @@ from datetime import datetime, timedelta, timezone
 
 from . import boards as boards_mod
 from . import state as state_mod
+from . import wdjob
 from .model import board_key
 from .pollers import POLLERS
 from .pool import family, run_polls
@@ -51,10 +53,20 @@ def _tenant(b: dict) -> str | None:
     return f"{b['wd_host']}.myworkdayjobs.com".lower() if b.get("ats") == "workday" and b.get("wd_host") else None
 
 
+def _matching(jobs: list[dict]) -> list[dict]:
+    out = []
+    for p in jobs or []:
+        kind = match_kind(p["title"])
+        if kind:
+            out.append(dict(p, match=kind))
+    return out
+
+
 def poll_shard(all_boards: list[dict], st: dict, shard: int, shards: int, run_polls_fn=run_polls) -> tuple:
-    """Poll every live (not retired) board in this shard."""
+    """Poll every live (not retired) board in this shard, except Workday boards:
+    those are polled by the Workday job (poll-workday, see wdjob.py)."""
     mine = [b for b in all_boards if boards_mod.shard_of(board_key(b), shards) == shard
-            and not state_mod.retired(st, board_key(b))]
+            and b.get("ats") != "workday" and not state_mod.retired(st, board_key(b))]
     tasks = [(i, family(b["ats"]), (lambda b=b: POLLERS[b["ats"]](b)), _tenant(b)) for i, b in enumerate(mine)]
     postings, report = [], []
     for r in run_polls_fn(tasks):
@@ -66,10 +78,7 @@ def poll_shard(all_boards: list[dict], st: dict, shard: int, shards: int, run_po
         if r["ok"]:
             jobs = r["value"] or []
             entry["jobs"] = len(jobs)
-            for p in jobs:
-                kind = match_kind(p["title"])
-                if kind:
-                    postings.append(dict(p, match=kind))
+            postings += _matching(jobs)
         else:
             entry["error"] = r["error"]
         report.append(entry)
@@ -77,17 +86,25 @@ def poll_shard(all_boards: list[dict], st: dict, shard: int, shards: int, run_po
 
 
 def merge(shard_dir: str, shards: int, all_boards: list[dict], previous: list[dict], st: dict, now: str) -> tuple:
-    """(postings, manifest, state) for one pass. Boards whose shard never reported,
-    or whose poll failed, keep their postings from the previous snapshot (up to
-    CARRY_DAYS since last seen), so a failed poll never drops data."""
+    """(postings, manifest, state) for one pass. Boards whose shard (or the Workday
+    job) never reported, or whose poll failed, keep their postings from the
+    previous snapshot (up to CARRY_DAYS since last seen), so a failed poll never
+    drops data. Workday boards on clusters that refuse GitHub's runners are
+    counted apart, as needs_other_ip: neither polled, failed nor empty."""
     reports, fresh, got = [], [], set()
-    for i in range(shards):
-        rp, pp = os.path.join(shard_dir, f"report-{i}.json"), os.path.join(shard_dir, f"postings-{i}.jsonl")
+    parts = [(i, f"report-{i}.json", f"postings-{i}.jsonl") for i in range(shards)]
+    parts.append(("workday", "report-workday.json", "postings-workday.jsonl"))
+    for i, rname, pname in parts:
+        rp, pp = os.path.join(shard_dir, rname), os.path.join(shard_dir, pname)
         if os.path.exists(rp):
             got.add(i)
             with open(rp, encoding="utf-8") as f:
                 reports += json.load(f)
             fresh += _read_jsonl(pp)
+    needs_ip = [r for r in reports if r.get("needs_other_ip")]
+    reports = [r for r in reports if not r.get("needs_other_ip")]
+    for r in needs_ip:
+        state_mod.note_needs_other_ip(st, r["board"], r.get("cluster", ""), now)
     ok_boards = {r["board"] for r in reports if r["ok"]}
     for r in reports:
         state_mod.record(st, r["board"], r["ok"], r.get("jobs"), r.get("status"), now, r.get("skipped", False))
@@ -119,17 +136,25 @@ def merge(shard_dir: str, shards: int, all_boards: list[dict], previous: list[di
         c["poll_seconds"] += r["seconds"]
         if not r["ok"]:
             c[f"failed_{r.get('status') or 'other'}"] += 1
+    for r in needs_ip:
+        by_ats[r["ats"]]["needs_other_ip"] += 1
     for p in out:
         by_ats[p["ats"]]["postings"] += 1
     keys = {board_key(b) for b in all_boards}
+    shard_got = {i for i in got if i != "workday"}
     manifest = {
         "schema": SCHEMA, "generated_at": now,
-        "shards": {"expected": shards, "reported": len(got), "missing": sorted(set(range(shards)) - got)},
+        "shards": {"expected": shards, "reported": len(shard_got), "missing": sorted(set(range(shards)) - shard_got)},
+        "workday_job": {"reported": "workday" in got},
         "boards": {"listed": len(keys),
                    "retired": sum(1 for k in keys if state_mod.retired(st, k)),
                    "polled": len(reports), "ok": len(ok_boards), "failed": len(reports) - len(ok_boards),
                    "flagged_empty": sum(1 for k in keys if st.get(k, {}).get("flagged_empty")),
-                   "skipped_breaker": sum(1 for r in reports if r.get("skipped"))},
+                   "skipped_breaker": sum(1 for r in reports if r.get("skipped")),
+                   # Workday boards not called: their cluster refuses GitHub's runner IPs.
+                   "needs_other_ip": {"total": len(needs_ip),
+                                      "by_cluster": dict(sorted(Counter(r.get("cluster", "")
+                                                                        for r in needs_ip).items()))}},
         "postings": {"total": len(out), "carried_over": carried},
         "by_ats": {a: {k: (round(v, 1) if isinstance(v, float) else v) for k, v in c.items()}
                    for a, c in sorted(by_ats.items())},
@@ -139,8 +164,14 @@ def merge(shard_dir: str, shards: int, all_boards: list[dict], previous: list[di
 
 def board_health(all_boards: list[dict], st: dict) -> dict:
     keys = sorted(board_key(b) for b in all_boards)
+    needs = defaultdict(list)
+    for k in keys:
+        c = st.get(k, {}).get("needs_other_ip")
+        if c:
+            needs[c].append(k)
     return {"retired": {k: st[k]["retired"] for k in keys if st.get(k, {}).get("retired")},
-            "flagged_empty": [k for k in keys if st.get(k, {}).get("flagged_empty")]}
+            "flagged_empty": [k for k in keys if st.get(k, {}).get("flagged_empty")],
+            "needs_other_ip": dict(sorted(needs.items()))}
 
 
 def main(argv=None) -> int:
@@ -152,6 +183,10 @@ def main(argv=None) -> int:
     p.add_argument("--boards", default="boards")
     p.add_argument("--state", default="")
     p.add_argument("--out", required=True)
+    w = sub.add_parser("poll-workday")
+    w.add_argument("--boards", default="boards")
+    w.add_argument("--state", default="")
+    w.add_argument("--out", required=True)
     m = sub.add_parser("merge")
     m.add_argument("--shards", type=int, required=True)
     m.add_argument("--in", dest="shard_dir", required=True)
@@ -176,6 +211,20 @@ def main(argv=None) -> int:
         with open(os.path.join(a.out, f"report-{a.shard}.json"), "w", encoding="utf-8") as f:
             json.dump(report, f)
         print(f"shard {a.shard}/{a.shards}: {len(report)} boards, {sum(x['ok'] for x in report)} ok, "
+              f"{len(postings)} postings, {time.monotonic() - t0:.0f} s")
+    elif a.cmd == "poll-workday":
+        os.makedirs(a.out, exist_ok=True)
+        t0 = time.monotonic()
+        blocked = wdjob.blocked_clusters()
+        found, report = wdjob.poll_workday(boards_mod.load(a.boards), state_mod.load(a.state), blocked)
+        postings = [p for _, jobs in found for p in _matching(jobs)]
+        _write_jsonl(os.path.join(a.out, "postings-workday.jsonl"), postings)
+        with open(os.path.join(a.out, "report-workday.json"), "w", encoding="utf-8") as f:
+            json.dump(report, f)
+        polled = [x for x in report if not x.get("needs_other_ip")]
+        print(f"workday: {len(polled)} boards polled, {sum(x['ok'] for x in polled)} ok, "
+              f"{sum(x['throttled'] for x in polled)} throttled, {sum(x['skipped'] for x in polled)} skipped; "
+              f"{len(report) - len(polled)} need a non-GitHub IP (not called: {', '.join(sorted(blocked)) or 'none'}); "
               f"{len(postings)} postings, {time.monotonic() - t0:.0f} s")
     elif a.cmd == "merge":
         os.makedirs(a.publish, exist_ok=True)

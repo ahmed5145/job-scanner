@@ -159,13 +159,26 @@ def wd_days_ago(text: str) -> int | None:
     return int(m.group(0)) + (1 if "+" in t else 0) if m else None
 
 
-def workday(b: dict) -> list[dict]:
+def workday(b: dict, pace=None) -> list[dict]:
+    """Newest postings matching searchText "engineer", up to WD_PAGES pages; stops
+    early on a short page or a page older than WD_WINDOW_DAYS. `pace` (a
+    wdjob.ClusterPace) spaces the requests and sees every answer's status."""
     host, tenant, site = b["wd_host"], b["wd_tenant"], b["wd_site"]
     endpoint = f"https://{host}.myworkdayjobs.com/wday/cxs/{tenant}/{site}/jobs"
     out = []
     for page in range(WD_PAGES):
-        data = http.post_json(endpoint, {"appliedFacets": {}, "limit": WD_PAGE_SIZE,
-                                         "offset": page * WD_PAGE_SIZE, "searchText": WD_SEARCH}).json()
+        body = {"appliedFacets": {}, "limit": WD_PAGE_SIZE, "offset": page * WD_PAGE_SIZE, "searchText": WD_SEARCH}
+        if pace is None:
+            data = http.post_json(endpoint, body).json()
+        else:
+            pace.wait()
+            try:
+                resp = http.post_json(endpoint, body)
+            except Exception as e:
+                pace.answer(getattr(getattr(e, "response", None), "status_code", None))
+                raise
+            pace.answer(resp.status_code)
+            data = resp.json()
         rows = data.get("jobPostings") or []
         for j in rows:
             ext = j.get("externalPath") or ""

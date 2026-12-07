@@ -41,8 +41,17 @@ Each line is one board, for example:
 
 - **User-Agent:** every request sends `job-scanner/<version> (+<this repository's URL>; ...)`.
 - **Concurrency:** each runner caps itself at 32 concurrent requests in total. Per ATS: Greenhouse and Ashby 8,
-  Lever, SmartRecruiters and Recruitee 6, Personio 4, Teamtailor 3, Workable 2, Workday 1. Workday also gets at
-  most one request at a time per employer host (`<tenant>.<wdN>.myworkdayjobs.com`).
+  Lever, SmartRecruiters and Recruitee 6, Personio 4, Teamtailor 3, Workable 2.
+- **Workday:** one job on one runner polls every Workday board. Boards are grouped by cluster (the `wdN` in
+  `<tenant>.<wdN>.myworkdayjobs.com`). Clusters run in parallel; within a cluster, one request at a time, at
+  least 12 s apart. A 429 doubles that cluster's gap (up to 2 minutes) and any other answer resets it; after 6
+  429s in a row the cluster stops for the pass and its remaining boards are reported as skipped. The search
+  sends Workday's own `searchText` ("engineer"), so most boards take one page.
+- **Clusters not called from GitHub:** wd1, wd3, wd5 and wd103 refused every request from GitHub's runner IPs
+  in a test (robots.txt included, at slow pacing too), so the scanner doesn't call them from GitHub Actions.
+  Their boards are listed as `needs_other_ip` in `manifest.json` (count per cluster) and `board-health.json`
+  (board list per cluster). They are not failed and not empty. `SCANNER_WORKDAY_SKIP` overrides the list on
+  another network (a comma list, or `none`).
 - **Backoff:** a 429 or 503 pauses that whole ATS on the runner, using `Retry-After` when the server sends one,
   otherwise 5 s doubling to 2 minutes. The board is retried once.
 - **Throttle breaker:** after 6 polls in a row of one ATS end throttled, the runner stops sending that ATS
@@ -72,8 +81,8 @@ Every run replaces the assets on the release named **`snapshot`**:
 | File | What it is |
 |---|---|
 | `postings.jsonl.gz` | Every matching posting open on the boards this pass (gzip, one JSON object per line) |
-| `manifest.json` | When the pass ran; boards listed, polled, OK, failed, skipped by the throttle breaker and retired; counts per ATS; postings carried over |
-| `board-health.json` | Retired boards (with the reason) and boards flagged as empty |
+| `manifest.json` | When the pass ran; boards listed, polled, OK, failed, skipped by the throttle breaker and retired; Workday boards needing a non-GitHub IP, per cluster; whether the Workday job reported; counts per ATS; postings carried over |
+| `board-health.json` | Retired boards (with the reason), boards flagged as empty, and Workday boards needing a non-GitHub IP (per cluster) |
 | `boards-state.json` | Per-board bookkeeping the next pass reads (first and last polled, streaks) |
 
 A posting:
