@@ -1,0 +1,89 @@
+name: scan
+
+# Three passes a day, off the top of the hour (GitHub delays and drops on-the-hour
+# scheduled runs first). Each pass: 16 shards poll in parallel, then one publish
+# job merges them and replaces the assets on the `snapshot` release.
+on:
+  schedule:
+    - cron: "37 1,9,17 * * *"
+  workflow_dispatch: {}
+
+permissions:
+  contents: write   # the publish job replaces release assets and commits the weekly coverage file
+
+concurrency:
+  group: scan
+  cancel-in-progress: false
+
+env:
+  SHARDS: "16"
+  SCANNER_REPO_URL: ${{ github.server_url }}/${{ github.repository }}
+
+jobs:
+  poll:
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install requests
+      - name: Previous board state
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release download snapshot -p boards-state.json -D prev || echo "no previous snapshot"
+      - name: Poll shard ${{ matrix.shard }}
+        run: python -m jobscanner poll --shard ${{ matrix.shard }} --shards "$SHARDS" --state prev/boards-state.json --out out
+      - uses: actions/upload-artifact@v4
+        with:
+          name: shard-${{ matrix.shard }}
+          path: out/
+          retention-days: 3
+
+  publish:
+    needs: poll
+    if: ${{ !cancelled() }}   # publish even when some shards failed; the manifest lists them
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install requests
+      - name: Previous snapshot
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release download snapshot -p postings.jsonl.gz -p boards-state.json -D prev || echo "first snapshot"
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: shard-*
+          merge-multiple: true
+          path: out
+      - name: Merge
+        run: >
+          python -m jobscanner merge --shards "$SHARDS" --in out
+          --previous prev/postings.jsonl.gz --state prev/boards-state.json --publish publish
+      - name: Publish the snapshot release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release view snapshot >/dev/null 2>&1 || gh release create snapshot --title "Latest snapshot" \
+            --notes "Replaced on every run. Format and licence: see README.md and LICENSE-DATA.md."
+          gh release upload snapshot publish/postings.jsonl.gz publish/manifest.json publish/board-health.json \
+            publish/boards-state.json --clobber
+      - name: Weekly coverage commit (keeps the repository active for the schedule)
+        if: github.event_name == 'schedule'
+        run: |
+          if [ "$(date -u +%u)" = "7" ] && [ "$(date -u +%H)" -lt 8 ]; then
+            mkdir -p data && cp publish/manifest.json data/coverage.json
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git add data/coverage.json
+            git commit -m "Weekly coverage $(date -u +%F)" && git push || echo "nothing to commit"
+          fi

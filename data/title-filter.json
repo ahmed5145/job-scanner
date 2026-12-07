@@ -1,0 +1,30 @@
+{
+  "_comment": "Title filter for entry-level and graduate software roles. A title is kept when it names a software/engineering role (role_require) AND carries an early-career signal (include), names a graduate scheme (grad_scheme), or is a plain software-role title (generic_role); and it matches none of exclude, not_fulltime or seniority. All regexes are case-insensitive. '_' in a title reads as a space. match_kind is 'strong' for include/grad_scheme, 'generic' otherwise.",
+  "role_require": "software|engineer|engineering|developer|\\bdev\\b|\\bswe\\b|\\bsde\\b|\\bsdet\\b|\\bqa\\b|quality (engineer|assurance)|programmer|full[ -]?stack|back[ -]?end|front[ -]?end|web dev|mobile (engineer|developer)|systems? engineer|test engineer|member of technical staff",
+  "include": "new grad|new-grad|university grad|grad(uate)? (software|engineer)|early career|early-career|entry[ -]?level|\\bassociate\\b|engineer i\\b|software engineer 1|software engineer i\\b|\\b20(?:26|27|28)\\b|sdet|software.*test|test.*engineer|quality engineer|qa engineer",
+  "generic_role": "software engineer|software developer|software development engineer|back[ -]?end engineer|front[ -]?end engineer|full[ -]?stack engineer|web developer|application developer|platform engineer|infrastructure engineer|site reliability engineer|\\bsre\\b|devops engineer|cloud engineer|data engineer|machine learning engineer|\\bml engineer\\b|backend developer|frontend developer|\\bprogrammer\\b",
+  "grad_scheme": "\\b(?:technology|tech|software|it|digital|developer|developers|technologist)\\b[\\w &,/+'-]{0,40}?\\b(?:graduate|graduates|analyst|associate|development|early careers?)\\s+(?:programme|program|scheme)\\b|\\b(?:graduate|analyst)\\s+(?:programme|program|scheme)\\b[^|]{0,60}?\\b(?:technology|tech|software|it|digital|developer|developers|technologist)\\b|\\b(?:technology|software(?: engineering| development)?|developer) graduates?\\b|\\bgraduate (?:technology|technologist|developer|software)\\b",
+  "exclude": [
+    "(?<!technical )staff|principal|lead\\b|manager|director",
+    "\\bvp\\b|\\bavp\\b|vice[ -]president|\\bhead of\\b|distinguished|\\bfellow\\b|\\barchitect\\b|chief",
+    "phd",
+    "sales engineer|solutions engineer",
+    "support engineer|support technician|technical support",
+    "professor|faculty|post[ -]?doc(toral)?|adjunct|lecturer|\\bdean\\b|provost|tenure|academic advisor",
+    "(chemical|mechanical|civil|biomedical|aerospace|industrial|environmental|structural|petroleum|materials|nuclear|electrical|controls|hardware|thermal|optical|packaging|process|manufacturing) engineer",
+    "(supplier|production|manufacturing|process) quality|\\bsupplier qual\\b",
+    "\\bsr\\.?\\b|\\bii\\b|\\biii\\b|\\biv\\b|\\bl[3-9]\\b",
+    "engineer\\s*[2-9]\\b|(?<!junior/)(?<!junior / )\\bmid[ -]?level\\b|\\bexperienced\\b",
+    "\\bcnc\\b|machinist|metrolog(y|ist)|\\bcmm\\b|tool ?maker|welder|fabricat",
+    "stationary engineer|r/?hvac|\\bhvac\\b|refrigeration|\\bfacilit(y|ies)\\b|technician",
+    "field (service|quality|application|engineer)",
+    "water resources|transmission line|substation|power (systems? )?engineer|grid engineer",
+    "risk engineering|risk control",
+    "(?<!site )(design|validation|verification|reliability|calibration|commissioning|durability|failure analysis|metrology|impact safety) engineer",
+    "product develop(er|ment engineer)",
+    "(vehicle|interior|exterior|power|aerospace|mechanical|amr|robotics|industrial|plant|it) systems engineer",
+    "talent pool|\\bcoach\\b|instructor|curriculum|technical writer|graduate engineering trainee|engineering trainee|research associate|principle"
+  ],
+  "not_fulltime": "\\bintern\\b|\\binterns\\b|\\binternships?\\b|\\bco-?op\\b|\\bstudents?\\b|\\bplacements?\\b|\\bapprentice(?:ship)?s?\\b|working student|werkstudent|\\bduales? studium\\b|(?<!early )(?<!late )(?<!growth )(?<!seed )(?<!multi-)\\bstage\\b|\\bstagiaires?\\b|\\balternan(?:ce|t|te)\\b|\\bpraktik(?:um|ant|antin)\\b|summer analysts?|\\b\\d{1,2}[ -]?months?\\b|\\b(?:winter|summer|fall|spring|autumn)\\s+20\\d\\d\\b(?!\\s*(?:start|intake|joiner|graduate))|\\bspring weeks?\\b|\\binsight (?:week|day|programme|program)s?\\b|\\boff[ -]cycle\\b",
+  "seniority": "\\bsenior\\b|\\bsr\\b\\.?|(?<!technical )(?<!the technical )\\bstaff\\b|\\bprincipal\\b|\\blead\\b|\\bleader\\b|\\bexpert\\b|\\bspecialist\\b|\\bmanager\\b|\\barchitect\\b|\\bhead\\b|\\bdirector\\b|\\biii\\b|\\biv\\b|\\bsmts\\b|\\blmts\\b|\\bintermediate\\b|\\badvanced\\b(?!\\s+(?:analytics|technolog\\w*|research|manufacturing|materials|computing|driver\\w*|air\\w*|mobility|robotics|development|engineering))|\\bmedior\\b|\\bconfirm[eé]e?\\b|\\bs?vp\\b|(?<!junior/)(?<!junior / )(?<!jr/)(?<!jr\\./)\\bmid(?:\\.|[ -]?level\\b)|\\b(?:engineer|developer|programmer|analyst|sde|swe|scientist|tester|administrator|consultant)\\s*[3-9]\\b|\\bic\\s?[3-9]\\b"
+}

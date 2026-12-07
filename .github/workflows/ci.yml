@@ -1,0 +1,23 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install requests
+      - name: Tests
+        run: python -m unittest discover -s tests -v
+      - name: Board lists load
+        run: python -c "from jobscanner import boards; b = boards.load('boards'); assert len(b) > 1000, len(b); print(len(b), 'boards')"

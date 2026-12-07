@@ -1,0 +1,15 @@
+[project]
+name = "job-scanner"
+version = "0.1.0"
+description = "An open dataset and toolkit for entry-level and graduate software job postings from employers' public ATS boards"
+readme = "README.md"
+license = { text = "MIT (code); CC BY 4.0 (data, see LICENSE-DATA.md)" }
+requires-python = ">=3.10"
+dependencies = ["requests>=2.31"]
+
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools]
+packages = ["jobscanner"]
