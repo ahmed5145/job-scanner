@@ -1,8 +1,9 @@
 name: scan
 
 # Three passes a day, off the top of the hour (GitHub delays and drops on-the-hour
-# scheduled runs first). Each pass: 16 shards poll in parallel, then one publish
-# job merges them and replaces the assets on the `snapshot` release.
+# scheduled runs first). Each pass: 4 shards poll their due boards in parallel
+# (hot boards every pass, cold boards once a day; see jobscanner/state.py), then
+# one publish job merges them and replaces the assets on the `snapshot` release.
 on:
   schedule:
     - cron: "37 1,9,17 * * *"
@@ -16,17 +17,17 @@ concurrency:
   cancel-in-progress: false
 
 env:
-  SHARDS: "16"
+  SHARDS: "4"
   SCANNER_REPO_URL: ${{ github.server_url }}/${{ github.repository }}
 
 jobs:
   poll:
     runs-on: ubuntu-latest
-    timeout-minutes: 180
+    timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
-        shard: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]
+        shard: [0, 1, 2, 3]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5

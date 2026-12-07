@@ -123,7 +123,7 @@ class PoolTests(unittest.TestCase):
             return fn
         fams = ["greenhouse.io", "myworkdayjobs.com"]
         pool.run_polls([(i, fams[i % 2], job(fams[i % 2])) for i in range(30)])
-        self.assertLessEqual(peak["greenhouse.io"], 4)
+        self.assertLessEqual(peak["greenhouse.io"], pool.PER_HOST_OVERRIDES["greenhouse.io"])
         self.assertEqual(peak["myworkdayjobs.com"], 1)
 
     def test_429_retried_once_then_failed(self):
@@ -152,6 +152,78 @@ class PoolTests(unittest.TestCase):
         [r] = pool.run_polls([("a", "lever.co", gone)])
         self.assertEqual((r["ok"], r["status"], n["c"]), (False, 404, 1))
 
+    def test_workday_one_request_per_tenant_host_under_a_higher_family_cap(self):
+        lock, active, peak = threading.Lock(), {}, {}
+
+        def job(host):
+            def fn():
+                with lock:
+                    active[host] = active.get(host, 0) + 1
+                    peak[host] = max(peak.get(host, 0), active[host])
+                    active["*"] = active.get("*", 0) + 1
+                    peak["*"] = max(peak.get("*", 0), active["*"])
+                time.sleep(0.02)
+                with lock:
+                    active[host] -= 1
+                    active["*"] -= 1
+                return []
+            return fn
+        gate = pool.HostGate(overrides={"myworkdayjobs.com": 6})
+        hosts = [f"t{i % 3}.wd5.myworkdayjobs.com" for i in range(24)]
+        pool.run_polls([(i, "myworkdayjobs.com", job(h), h) for i, h in enumerate(hosts)], gate=gate)
+        self.assertTrue(all(peak[h] == 1 for h in set(hosts)), peak)
+        self.assertLessEqual(peak["*"], 3)  # 3 tenants, one request each
+
+    def test_breaker_opens_after_a_run_of_throttled_polls_and_skips_the_rest(self):
+        gate = pool.HostGate(clock=lambda: 0.0, breaker_after=3, breaker_probe=300)
+        gate.sleep = lambda s: gate.until.clear()
+        n = {"c": 0}
+
+        def throttled():
+            n["c"] += 1
+            raise http_error(429)
+        rs = pool.run_polls([(i, "myworkdayjobs.com", throttled, f"t{i}.wd1.myworkdayjobs.com")
+                             for i in range(10)], global_cap=1, gate=gate)
+        self.assertEqual(n["c"], 6)  # 3 polls x 2 attempts, then no more requests
+        self.assertEqual([r["skipped"] for r in rs], [False] * 3 + [True] * 7)
+        self.assertTrue(all(r["status"] == 429 and not r["ok"] for r in rs))
+
+    def test_breaker_probe_closes_it_on_success(self):
+        now = {"t": 0.0}
+        gate = pool.HostGate(clock=lambda: now["t"], breaker_after=1, breaker_probe=300)
+        gate.sleep = lambda s: gate.until.clear()
+
+        def throttled():
+            raise http_error(429)
+        pool.run_polls([("a", "myworkdayjobs.com", throttled)], gate=gate)
+        self.assertTrue(gate.breaker_open("myworkdayjobs.com"))
+        [skip] = pool.run_polls([("b", "myworkdayjobs.com", lambda: ["x"])], gate=gate)
+        self.assertTrue(skip["skipped"])
+        now["t"] = 301.0
+        [probe, after] = pool.run_polls([("c", "myworkdayjobs.com", lambda: ["x"]),
+                                         ("d", "myworkdayjobs.com", lambda: ["y"])], global_cap=1, gate=gate)
+        self.assertTrue(probe["ok"] and after["ok"])
+        self.assertFalse(gate.breaker_open("myworkdayjobs.com"))
+
+    def test_seconds_is_request_time_and_queueing_is_separate(self):
+        def slow():
+            time.sleep(0.05)
+            return []
+        gate = pool.HostGate(overrides={"myworkdayjobs.com": 1})
+        rs = pool.run_polls([(i, "myworkdayjobs.com", slow) for i in range(3)], global_cap=3, gate=gate)
+        self.assertTrue(all(0.04 <= r["seconds"] < 0.09 for r in rs), rs)
+        self.assertGreaterEqual(max(r["waited"] for r in rs), 0.08)  # the last one queued behind two
+
+    def test_breaker_is_per_family(self):
+        gate = pool.HostGate(clock=lambda: 0.0, breaker_after=1)
+        gate.sleep = lambda s: gate.until.clear()
+
+        def throttled():
+            raise http_error(429)
+        rs = pool.run_polls([("a", "myworkdayjobs.com", throttled), ("b", "lever.co", lambda: ["x"])],
+                            global_cap=1, gate=gate)
+        self.assertTrue(rs[1]["ok"])
+
 
 class StateTests(unittest.TestCase):
     def test_failed_polls_never_count_as_empty_and_404s_retire(self):
@@ -178,6 +250,79 @@ class StateTests(unittest.TestCase):
         state.record(st, "k", True, 2, 200, "t")
         state.record(st, "k", False, None, 404, "t")
         self.assertEqual(st["k"]["gone"], 1)
+
+
+class CadenceTests(unittest.TestCase):
+    NOW = "2026-12-07T09:37:00Z"
+
+    def key_in_slot(self, slot):
+        return next(k for k in (f"greenhouse:b{i}" for i in range(100)) if state.slot_of(k) == slot)
+
+    def test_hot_boards_are_due_every_run(self):
+        k = self.key_in_slot(0)
+        st = {k: {"last_polled": "2026-12-07T01:40:00Z", "last_match": "2026-10-15T00:00:00Z"}}
+        self.assertTrue(state.hot(st, k, self.NOW))
+        self.assertTrue(all(state.due(st, k, s, self.NOW) for s in (0, 1, 2)))
+
+    def test_cold_boards_are_due_only_in_their_slot(self):
+        k = self.key_in_slot(0)
+        st = {k: {"last_polled": "2026-12-07T01:40:00Z", "last_match": "2026-09-01T00:00:00Z"}}  # match > 60 days
+        self.assertFalse(state.hot(st, k, self.NOW))
+        self.assertEqual([state.due(st, k, s, self.NOW) for s in (0, 1, 2)], [True, False, False])
+
+    def test_new_and_overdue_boards_are_due_in_any_slot(self):
+        k = self.key_in_slot(0)
+        self.assertTrue(state.due({}, k, 1, self.NOW))  # never polled
+        st = {k: {"last_polled": "2026-12-06T01:40:00Z"}}  # 32 h ago: today's slot-0 run was missed
+        self.assertTrue(state.due(st, k, 1, self.NOW))
+        st = {k: {"last_polled": "2026-12-06T09:00:00Z"}}  # 24.6 h ago: not overdue yet
+        self.assertFalse(state.due(st, k, 1, self.NOW))
+
+    def test_retired_boards_are_never_due(self):
+        self.assertFalse(state.due({"k": {"retired": "x", "last_match": self.NOW}}, "k", 0, self.NOW))
+
+    def test_a_skipped_poll_does_not_count_as_polled(self):
+        st = {}
+        state.record(st, "k", False, None, 429, self.NOW, skipped=True)
+        self.assertNotIn("last_polled", st["k"])
+        state.record(st, "k", False, None, 429, self.NOW)
+        self.assertEqual(st["k"]["last_polled"], self.NOW)
+
+    def test_run_slot_from_the_utc_hour(self):
+        self.assertEqual([state.run_slot(f"2026-12-07T{h:02d}:37:00Z") for h in (1, 4, 9, 13, 17, 23, 0)],
+                         [0, 0, 1, 1, 2, 2, 2])
+
+    def test_every_board_is_polled_at_least_daily(self):
+        st, polled = {}, set()
+        keys = [f"lever:c{i}" for i in range(60)]
+        for k in keys:  # all polled once, a day ago, no matches
+            st[k] = {"last_polled": "2026-12-06T09:37:00Z"}
+        for slot, now in enumerate(("2026-12-07T01:37:00Z", "2026-12-07T09:37:00Z", "2026-12-07T17:37:00Z")):
+            for k in keys:
+                if state.due(st, k, slot, now):
+                    polled.add(k)
+                    state.record(st, k, True, 3, 200, now)
+        self.assertEqual(polled, set(keys))
+
+    def test_poll_shard_polls_due_boards_and_passes_workday_tenant_hosts(self):
+        gk = {"company": "G", "ats": "greenhouse", "slug": "g"}
+        wd = {"company": "W", "ats": "workday", "wd_host": "w.wd5", "wd_tenant": "w", "wd_site": "Ext"}
+        cold_slot = state.slot_of(board_key(gk))
+        other = (cold_slot + 1) % 3
+        st = {board_key(gk): {"last_polled": "2026-12-07T01:00:00Z"},
+              board_key(wd): {"last_polled": "2026-12-07T01:00:00Z", "last_match": "2026-12-01T00:00:00Z"}}
+        seen = []
+
+        def fake_run(tasks):
+            seen.extend(tasks)
+            return [{"key": t[0], "family": t[1], "ok": True, "value": [], "status": 200, "seconds": 0.1,
+                     "throttled": 0} for t in tasks]
+        _, report = cli.poll_shard([gk, wd], st, 0, 1, run_polls_fn=fake_run, slot=other, now=self.NOW)
+        self.assertEqual([r["board"] for r in report], [board_key(wd)])  # the cold board waits for its slot
+        self.assertTrue(report[0]["hot"])
+        self.assertEqual(seen[0][3], "w.wd5.myworkdayjobs.com")
+        _, report = cli.poll_shard([gk, wd], st, 0, 1, run_polls_fn=fake_run, slot=cold_slot, now=self.NOW)
+        self.assertEqual(len(report), 2)
 
 
 class BoardTests(unittest.TestCase):
@@ -234,6 +379,18 @@ class MergeTests(unittest.TestCase):
         self.assertEqual(man["shards"]["missing"], [1])
         self.assertEqual((man["postings"]["carried_over"], man["by_ats"]["greenhouse"]["failed_429"]), (1, 1))
         self.assertNotIn("empty", st["greenhouse:b"])  # a throttled poll never counts as empty
+        self.assertEqual(st["greenhouse:a"]["last_match"], "2026-12-07T00:00:00Z")  # a match makes a board hot
+        self.assertNotIn("last_match", st["greenhouse:b"])
+        self.assertEqual((man["boards"]["hot"], man["boards"]["cold"]), (1, 1))
+
+    def test_boards_not_due_keep_their_postings(self):
+        old_b = dict(posting(self.gb, "Backend Engineer", "https://b/9", job_id="9"), match="generic",
+                     first_seen="2026-12-02T00:00:00Z", last_seen="2026-12-06T09:00:00Z")
+        self.shard(0, [], [{"board": "greenhouse:a", "ats": "greenhouse", "ok": True, "status": 200, "jobs": 0,
+                            "seconds": 1.0, "throttled": 0}])
+        out, man, _ = cli.merge(self.d, 1, [self.ga, self.gb], [old_b], {}, "2026-12-07T09:37:00Z")
+        self.assertEqual([p["id"] for p in out], ["greenhouse:9"])
+        self.assertEqual((man["postings"]["kept_not_due"], man["postings"]["carried_over"]), (1, 0))
 
     def test_cli_roundtrip(self):
         bd = os.path.join(self.d, "boards")
