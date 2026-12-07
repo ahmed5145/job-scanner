@@ -1,9 +1,8 @@
 name: scan
 
 # Three passes a day, off the top of the hour (GitHub delays and drops on-the-hour
-# scheduled runs first). Each pass: 4 shards poll their due boards in parallel
-# (hot boards every pass, cold boards once a day; see jobscanner/state.py), then
-# one publish job merges them and replaces the assets on the `snapshot` release.
+# scheduled runs first). Each pass: 4 shards poll every live board in parallel,
+# then one publish job merges them and replaces the assets on the `snapshot` release.
 on:
   schedule:
     - cron: "37 1,9,17 * * *"

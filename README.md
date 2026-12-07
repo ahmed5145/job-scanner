@@ -47,10 +47,8 @@ Each line is one board, for example:
   otherwise 5 s doubling to 2 minutes. The board is retried once.
 - **Throttle breaker:** after 6 polls in a row of one ATS end throttled, the runner stops sending that ATS
   requests for 5 minutes, then tries one. The skipped boards are reported as failed (status 429), never as
-  empty, and stay due for the next pass.
-- **Cadence:** a board is *hot* when one of its postings passed the title filter in the last 60 days. Hot boards
-  are polled every pass (three a day). Every other board is polled once a day, in the pass its key hashes to, and
-  turns hot the moment it has a match. A new board, or one not polled for 30 hours, is polled in the next pass.
+  empty, and are polled again next pass.
+- **Cadence:** every board that isn't retired is polled on every pass, three times a day.
 - **Retirement:** a board that answers 404 or 410 on 4 polls in a row is retired and no longer polled.
 - **Empty boards:** a board that answers but lists 0 jobs on 6 good polls in a row is flagged in
   `board-health.json`. A failed poll (429, any other non-2xx, a timeout) never counts as empty.
@@ -74,9 +72,9 @@ Every run replaces the assets on the release named **`snapshot`**:
 | File | What it is |
 |---|---|
 | `postings.jsonl.gz` | Every matching posting open on the boards this pass (gzip, one JSON object per line) |
-| `manifest.json` | When the pass ran; boards listed, hot, cold, polled, OK, failed and retired; counts per ATS; postings carried over or kept from boards not due this pass |
+| `manifest.json` | When the pass ran; boards listed, polled, OK, failed, skipped by the throttle breaker and retired; counts per ATS; postings carried over |
 | `board-health.json` | Retired boards (with the reason) and boards flagged as empty |
-| `boards-state.json` | Per-board bookkeeping the next pass reads (first and last polled, last match, streaks) |
+| `boards-state.json` | Per-board bookkeeping the next pass reads (first and last polled, streaks) |
 
 A posting:
 
@@ -94,8 +92,7 @@ A posting:
 - `match`: `strong` for an early-career signal, `generic` for a plain software title.
 - `first_seen` / `last_seen`: when this dataset first and last saw the posting. When a board's poll fails, its
   postings from the previous snapshot are carried over (with their old `last_seen`) for up to 3 days, so one
-  failed poll doesn't make postings vanish. A cold board's postings are kept the same way between its daily
-  polls, so `last_seen` on those can be up to a day old.
+  failed poll doesn't make postings vanish.
 
 ### Using it
 
@@ -124,8 +121,7 @@ python -m unittest discover -s tests
 ```
 
 - **Scheduled run:** `.github/workflows/scan.yml` runs 4 shards in parallel at minute 37 of hours 1, 9 and 17
-  UTC, then a publish job merges them and replaces the release assets. `poll --slot all` polls every board,
-  ignoring the hot/cold cadence.
+  UTC, then a publish job merges them and replaces the release assets.
 - **Board lists:** rebuild the registry list with `python -m jobscanner import-registry <career-ops>/employers`.
 
 ## Contributing

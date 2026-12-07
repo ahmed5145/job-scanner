@@ -243,6 +243,13 @@ class StateTests(unittest.TestCase):
         state.record(st, "k", False, None, 410, "t")
         self.assertTrue(state.retired(st, "k"))
 
+    def test_a_skipped_poll_does_not_count_as_polled(self):
+        st = {}
+        state.record(st, "k", False, None, 429, "t", skipped=True)
+        self.assertEqual(st["k"], {"last_skipped": "t"})
+        state.record(st, "k", False, None, 429, "t2")
+        self.assertEqual(st["k"]["last_polled"], "t2")
+
     def test_a_good_poll_resets_the_404_streak(self):
         st = {}
         for code in (404, 404, 404):
@@ -252,77 +259,21 @@ class StateTests(unittest.TestCase):
         self.assertEqual(st["k"]["gone"], 1)
 
 
-class CadenceTests(unittest.TestCase):
-    NOW = "2026-12-07T09:37:00Z"
-
-    def key_in_slot(self, slot):
-        return next(k for k in (f"greenhouse:b{i}" for i in range(100)) if state.slot_of(k) == slot)
-
-    def test_hot_boards_are_due_every_run(self):
-        k = self.key_in_slot(0)
-        st = {k: {"last_polled": "2026-12-07T01:40:00Z", "last_match": "2026-10-15T00:00:00Z"}}
-        self.assertTrue(state.hot(st, k, self.NOW))
-        self.assertTrue(all(state.due(st, k, s, self.NOW) for s in (0, 1, 2)))
-
-    def test_cold_boards_are_due_only_in_their_slot(self):
-        k = self.key_in_slot(0)
-        st = {k: {"last_polled": "2026-12-07T01:40:00Z", "last_match": "2026-09-01T00:00:00Z"}}  # match > 60 days
-        self.assertFalse(state.hot(st, k, self.NOW))
-        self.assertEqual([state.due(st, k, s, self.NOW) for s in (0, 1, 2)], [True, False, False])
-
-    def test_new_and_overdue_boards_are_due_in_any_slot(self):
-        k = self.key_in_slot(0)
-        self.assertTrue(state.due({}, k, 1, self.NOW))  # never polled
-        st = {k: {"last_polled": "2026-12-06T01:40:00Z"}}  # 32 h ago: today's slot-0 run was missed
-        self.assertTrue(state.due(st, k, 1, self.NOW))
-        st = {k: {"last_polled": "2026-12-06T09:00:00Z"}}  # 24.6 h ago: not overdue yet
-        self.assertFalse(state.due(st, k, 1, self.NOW))
-
-    def test_retired_boards_are_never_due(self):
-        self.assertFalse(state.due({"k": {"retired": "x", "last_match": self.NOW}}, "k", 0, self.NOW))
-
-    def test_a_skipped_poll_does_not_count_as_polled(self):
-        st = {}
-        state.record(st, "k", False, None, 429, self.NOW, skipped=True)
-        self.assertNotIn("last_polled", st["k"])
-        state.record(st, "k", False, None, 429, self.NOW)
-        self.assertEqual(st["k"]["last_polled"], self.NOW)
-
-    def test_run_slot_from_the_utc_hour(self):
-        self.assertEqual([state.run_slot(f"2026-12-07T{h:02d}:37:00Z") for h in (1, 4, 9, 13, 17, 23, 0)],
-                         [0, 0, 1, 1, 2, 2, 2])
-
-    def test_every_board_is_polled_at_least_daily(self):
-        st, polled = {}, set()
-        keys = [f"lever:c{i}" for i in range(60)]
-        for k in keys:  # all polled once, a day ago, no matches
-            st[k] = {"last_polled": "2026-12-06T09:37:00Z"}
-        for slot, now in enumerate(("2026-12-07T01:37:00Z", "2026-12-07T09:37:00Z", "2026-12-07T17:37:00Z")):
-            for k in keys:
-                if state.due(st, k, slot, now):
-                    polled.add(k)
-                    state.record(st, k, True, 3, 200, now)
-        self.assertEqual(polled, set(keys))
-
-    def test_poll_shard_polls_due_boards_and_passes_workday_tenant_hosts(self):
+class ShardTests(unittest.TestCase):
+    def test_poll_shard_polls_every_live_board_and_passes_workday_tenant_hosts(self):
         gk = {"company": "G", "ats": "greenhouse", "slug": "g"}
         wd = {"company": "W", "ats": "workday", "wd_host": "w.wd5", "wd_tenant": "w", "wd_site": "Ext"}
-        cold_slot = state.slot_of(board_key(gk))
-        other = (cold_slot + 1) % 3
-        st = {board_key(gk): {"last_polled": "2026-12-07T01:00:00Z"},
-              board_key(wd): {"last_polled": "2026-12-07T01:00:00Z", "last_match": "2026-12-01T00:00:00Z"}}
+        gone = {"company": "X", "ats": "lever", "slug": "x"}
+        st = {board_key(gone): {"retired": "HTTP 404"}}
         seen = []
 
         def fake_run(tasks):
             seen.extend(tasks)
             return [{"key": t[0], "family": t[1], "ok": True, "value": [], "status": 200, "seconds": 0.1,
                      "throttled": 0} for t in tasks]
-        _, report = cli.poll_shard([gk, wd], st, 0, 1, run_polls_fn=fake_run, slot=other, now=self.NOW)
-        self.assertEqual([r["board"] for r in report], [board_key(wd)])  # the cold board waits for its slot
-        self.assertTrue(report[0]["hot"])
-        self.assertEqual(seen[0][3], "w.wd5.myworkdayjobs.com")
-        _, report = cli.poll_shard([gk, wd], st, 0, 1, run_polls_fn=fake_run, slot=cold_slot, now=self.NOW)
-        self.assertEqual(len(report), 2)
+        _, report = cli.poll_shard([gk, wd, gone], st, 0, 1, run_polls_fn=fake_run)
+        self.assertEqual({r["board"] for r in report}, {board_key(gk), board_key(wd)})
+        self.assertEqual({t[3] for t in seen}, {None, "w.wd5.myworkdayjobs.com"})
 
 
 class BoardTests(unittest.TestCase):
@@ -379,18 +330,7 @@ class MergeTests(unittest.TestCase):
         self.assertEqual(man["shards"]["missing"], [1])
         self.assertEqual((man["postings"]["carried_over"], man["by_ats"]["greenhouse"]["failed_429"]), (1, 1))
         self.assertNotIn("empty", st["greenhouse:b"])  # a throttled poll never counts as empty
-        self.assertEqual(st["greenhouse:a"]["last_match"], "2026-12-07T00:00:00Z")  # a match makes a board hot
-        self.assertNotIn("last_match", st["greenhouse:b"])
-        self.assertEqual((man["boards"]["hot"], man["boards"]["cold"]), (1, 1))
-
-    def test_boards_not_due_keep_their_postings(self):
-        old_b = dict(posting(self.gb, "Backend Engineer", "https://b/9", job_id="9"), match="generic",
-                     first_seen="2026-12-02T00:00:00Z", last_seen="2026-12-06T09:00:00Z")
-        self.shard(0, [], [{"board": "greenhouse:a", "ats": "greenhouse", "ok": True, "status": 200, "jobs": 0,
-                            "seconds": 1.0, "throttled": 0}])
-        out, man, _ = cli.merge(self.d, 1, [self.ga, self.gb], [old_b], {}, "2026-12-07T09:37:00Z")
-        self.assertEqual([p["id"] for p in out], ["greenhouse:9"])
-        self.assertEqual((man["postings"]["kept_not_due"], man["postings"]["carried_over"]), (1, 0))
+        self.assertEqual(st["greenhouse:a"]["last_polled"], "2026-12-07T00:00:00Z")
 
     def test_cli_roundtrip(self):
         bd = os.path.join(self.d, "boards")
