@@ -9,6 +9,7 @@
 """
 
 import argparse
+import glob
 import gzip
 import json
 import os
@@ -85,15 +86,22 @@ def poll_shard(all_boards: list[dict], st: dict, shard: int, shards: int, run_po
     return postings, report
 
 
-def merge(shard_dir: str, shards: int, all_boards: list[dict], previous: list[dict], st: dict, now: str) -> tuple:
+def merge(shard_dir: str, shards: int, all_boards: list[dict], previous: list[dict], st: dict, now: str,
+          blocked=None) -> tuple:
     """(postings, manifest, state) for one pass. Boards whose shard (or the paced
     job) never reported, or whose poll failed, keep their postings from the
     previous snapshot (up to CARRY_DAYS since last seen), so a failed poll never
     drops data. Workday boards on clusters that refuse GitHub's runners are
     counted apart, as needs_other_ip: neither polled, failed nor empty."""
     reports, fresh, got = [], [], set()
+    blocked = paced.blocked_clusters() if blocked is None else blocked
+    expected_groups = list(paced.plan(all_boards, st, blocked)[0])
     parts = [(i, f"report-{i}.json", f"postings-{i}.jsonl") for i in range(shards)]
-    parts.append(("paced", "report-paced.json", "postings-paced.jsonl"))
+    # The paced jobs: report-paced-<group>.json each (report-paced-blocked.json from
+    # paced-plan), or one report-paced.json from a single local poll-paced.
+    for rp in sorted(glob.glob(os.path.join(shard_dir, "report-paced*.json"))):
+        tag = os.path.basename(rp)[len("report-"):-len(".json")]
+        parts.append((tag, f"report-{tag}.json", f"postings-{tag}.jsonl"))
     for i, rname, pname in parts:
         rp, pp = os.path.join(shard_dir, rname), os.path.join(shard_dir, pname)
         if os.path.exists(rp):
@@ -141,11 +149,14 @@ def merge(shard_dir: str, shards: int, all_boards: list[dict], previous: list[di
     for p in out:
         by_ats[p["ats"]]["postings"] += 1
     keys = {board_key(b) for b in all_boards}
-    shard_got = {i for i in got if i != "paced"}
+    shard_got = {i for i in got if isinstance(i, int)}
+    paced_got = sorted(i[len("paced-"):] for i in got if isinstance(i, str) and i.startswith("paced-"))
     manifest = {
         "schema": SCHEMA, "generated_at": now,
         "shards": {"expected": shards, "reported": len(shard_got), "missing": sorted(set(range(shards)) - shard_got)},
-        "paced_job": {"reported": "paced" in got, "families": list(paced.FAMILIES)},
+        "paced_job": {"reported": any(isinstance(i, str) for i in got), "families": list(paced.FAMILIES),
+                      "groups_reported": [g for g in paced_got if g != "blocked"],
+                      "groups_missing": [g for g in expected_groups if g not in paced_got and "paced" not in got]},
         "boards": {"listed": len(keys),
                    "retired": sum(1 for k in keys if state_mod.retired(st, k)),
                    "polled": len(reports), "ok": len(ok_boards), "failed": len(reports) - len(ok_boards),
@@ -187,6 +198,12 @@ def main(argv=None) -> int:
     w.add_argument("--boards", default="boards")
     w.add_argument("--state", default="")
     w.add_argument("--out", required=True)
+    w.add_argument("--group", default="", help="one group id from paced-plan (one job on Actions); "
+                                                "default: every group, one thread each")
+    pp = sub.add_parser("paced-plan")
+    pp.add_argument("--boards", default="boards")
+    pp.add_argument("--state", default="")
+    pp.add_argument("--out", required=True)
     m = sub.add_parser("merge")
     m.add_argument("--shards", type=int, required=True)
     m.add_argument("--in", dest="shard_dir", required=True)
@@ -216,10 +233,12 @@ def main(argv=None) -> int:
         os.makedirs(a.out, exist_ok=True)
         t0 = time.monotonic()
         blocked = paced.blocked_clusters()
-        found, report = paced.poll_paced(boards_mod.load(a.boards), state_mod.load(a.state), blocked)
+        found, report = paced.poll_paced(boards_mod.load(a.boards), state_mod.load(a.state), blocked,
+                                         groups=[a.group] if a.group else None)
         postings = [p for _, jobs in found for p in _matching(jobs)]
-        _write_jsonl(os.path.join(a.out, "postings-paced.jsonl"), postings)
-        with open(os.path.join(a.out, "report-paced.json"), "w", encoding="utf-8") as f:
+        tag = f"paced-{a.group}" if a.group else "paced"
+        _write_jsonl(os.path.join(a.out, f"postings-{tag}.jsonl"), postings)
+        with open(os.path.join(a.out, f"report-{tag}.json"), "w", encoding="utf-8") as f:
             json.dump(report, f)
         for fam in paced.FAMILIES:
             polled = [x for x in report if x["ats"] == fam and not x.get("needs_other_ip")]
@@ -228,6 +247,20 @@ def main(argv=None) -> int:
                   f"{sum(x['throttled'] for x in polled)} throttled, {sum(x['skipped'] for x in polled)} skipped"
                   + (f"; {needs} need a non-GitHub IP (not called: {', '.join(sorted(blocked))})" if needs else ""))
         print(f"{len(postings)} postings, {time.monotonic() - t0:.0f} s")
+    elif a.cmd == "paced-plan":
+        os.makedirs(a.out, exist_ok=True)
+        blocked = paced.blocked_clusters()
+        groups, needs = paced.plan(boards_mod.load(a.boards), state_mod.load(a.state), blocked)
+        _write_jsonl(os.path.join(a.out, "postings-paced-blocked.jsonl"), [])
+        with open(os.path.join(a.out, "report-paced-blocked.json"), "w", encoding="utf-8") as f:
+            json.dump(needs, f)
+        for g, bs in groups.items():
+            print(f"{g}: {len(bs)} boards, about {paced.expected_minutes(g, len(bs))} min unthrottled")
+        print(f"{len(needs)} Workday boards need a non-GitHub IP (not called: {', '.join(sorted(blocked)) or 'none'})")
+        out = os.environ.get("GITHUB_OUTPUT")
+        if out:
+            with open(out, "a", encoding="utf-8") as f:
+                f.write(f"groups={json.dumps(list(groups))}\n")
     elif a.cmd == "merge":
         os.makedirs(a.publish, exist_ok=True)
         now = now_iso()

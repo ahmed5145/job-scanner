@@ -2,16 +2,31 @@ name: scan
 
 # Three passes a day, off the top of the hour (GitHub delays and drops on-the-hour
 # scheduled runs first). Each pass: 4 shards poll every live board except Workday,
-# Recruitee and Personio in parallel; one paced job polls those three on one runner,
-# one request at a time per group (Workday per cluster; see jobscanner/paced.py);
-# then one publish job merges them all and replaces the assets on the `snapshot` release.
+# Recruitee and Personio in parallel; the paced groups (Personio, Recruitee, each
+# Workday cluster) each run as their own job on their own runner, one request at a
+# time (see jobscanner/paced.py); then one publish job merges them all and replaces
+# the assets on the `snapshot` release.
+#
+# Two triggers can start a scheduled pass: this cron and an external scheduler
+# calling workflow_dispatch with source=scheduled. Both get the run name
+# "scan (scheduled)"; when both fire for one slot, the concurrency group queues the
+# second and the gate job skips it (jobscanner/gate.py). Manual runs always run.
 on:
   schedule:
     - cron: "37 1,9,17 * * *"
-  workflow_dispatch: {}
+  workflow_dispatch:
+    inputs:
+      source:
+        description: "manual (always runs) or scheduled (skipped if this slot already ran)"
+        type: choice
+        options: [manual, scheduled]
+        default: manual
+
+run-name: ${{ (github.event_name == 'schedule' || inputs.source == 'scheduled') && 'scan (scheduled)' || 'scan (manual)' }}
 
 permissions:
   contents: write   # the publish job replaces release assets and commits the weekly coverage file
+  actions: read     # the gate job reads this workflow's earlier runs
 
 concurrency:
   group: scan
@@ -22,7 +37,22 @@ env:
   SCANNER_REPO_URL: ${{ github.server_url }}/${{ github.repository }}
 
 jobs:
+  gate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      skip: ${{ steps.gate.outputs.skip }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: gate
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          IS_SCHEDULED: ${{ github.event_name == 'schedule' || inputs.source == 'scheduled' }}
+        run: python3 -m jobscanner.gate --work-job publish --scheduled "$IS_SCHEDULED"
+
   poll:
+    needs: gate
+    if: needs.gate.outputs.skip != 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 45
     strategy:
@@ -47,12 +77,13 @@ jobs:
           path: out/
           retention-days: 3
 
-  paced:
+  paced-plan:
+    needs: gate
+    if: needs.gate.outputs.skip != 'true'
     runs-on: ubuntu-latest
-    # The longest group sets the time: Personio, 4,291 boards 1 s apart (about 72 min;
-    # about 55 once its dead boards retire), Recruitee 1,958 boards 2 s apart (about
-    # 65 min), Workday wd12 about 60 min. Backoff after 429s can stretch it.
-    timeout-minutes: 150
+    timeout-minutes: 10
+    outputs:
+      groups: ${{ steps.plan.outputs.groups }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -63,17 +94,51 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: gh release download snapshot -p boards-state.json -D prev || echo "no previous snapshot"
-      - name: Poll Workday, Recruitee and Personio, paced (wd1, wd3, wd5 and wd103 are not called from GitHub)
-        run: python -m jobscanner poll-paced --state prev/boards-state.json --out out
+      - name: List the paced groups (wd1, wd3, wd5 and wd103 are not called from GitHub)
+        id: plan
+        run: python -m jobscanner paced-plan --state prev/boards-state.json --out out
       - uses: actions/upload-artifact@v4
         with:
-          name: shard-paced
+          name: shard-paced-blocked
+          path: out/
+          retention-days: 3
+
+  paced:
+    needs: paced-plan
+    if: needs.paced-plan.outputs.groups != '[]'
+    name: paced ${{ matrix.group }}
+    runs-on: ubuntu-latest
+    # One runner per group, one request at a time. The plan job prints each group's
+    # unthrottled time (boards x gap); Personio is the longest. Backoff after 429s
+    # can stretch it, hence the headroom.
+    timeout-minutes: 240
+    strategy:
+      fail-fast: false
+      matrix:
+        group: ${{ fromJSON(needs.paced-plan.outputs.groups) }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install requests
+      - name: Previous board state
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release download snapshot -p boards-state.json -D prev || echo "no previous snapshot"
+      - name: Poll ${{ matrix.group }}, paced
+        run: python -m jobscanner poll-paced --group "${{ matrix.group }}" --state prev/boards-state.json --out out
+      - uses: actions/upload-artifact@v4
+        with:
+          name: shard-paced-${{ matrix.group }}
           path: out/
           retention-days: 3
 
   publish:
-    needs: [poll, paced]
-    if: ${{ !cancelled() }}   # publish even when some shards failed; the manifest lists them
+    needs: [gate, poll, paced-plan, paced]
+    # Publish even when some shards or paced groups failed (the manifest lists them),
+    # but not when the gate skipped this run as a duplicate.
+    if: ${{ !cancelled() && needs.gate.outputs.skip != 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -104,7 +169,7 @@ jobs:
           gh release upload snapshot publish/postings.jsonl.gz publish/manifest.json publish/board-health.json \
             publish/boards-state.json --clobber
       - name: Weekly coverage commit (keeps the repository active for the schedule)
-        if: github.event_name == 'schedule'
+        if: github.event_name == 'schedule' || inputs.source == 'scheduled'
         run: |
           if [ "$(date -u +%u)" = "7" ] && [ "$(date -u +%H)" -lt 8 ]; then
             mkdir -p data && cp publish/manifest.json data/coverage.json

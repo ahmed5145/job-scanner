@@ -507,6 +507,61 @@ class MergeTests(unittest.TestCase):
         _, man, _ = cli.merge(self.d, 1, [self.ga], [], {}, "2026-12-07T00:00:00Z")
         self.assertEqual(man["paced_job"]["reported"], False)
 
+    def test_one_job_per_paced_group_merged_and_missing_groups_listed(self):
+        w12, w5, w8 = wd("a", "wd12"), wd("b", "wd5"), wd("c", "wd8")
+        rec = {"company": "R", "ats": "recruitee", "slug": "r"}
+        groups, needs = paced.plan([w12, w5, w8, rec, self.ga], {}, frozenset({"wd5"}))
+        self.assertEqual(list(groups), ["recruitee", "workday-wd12", "workday-wd8"])
+        self.assertEqual([n["board"] for n in needs], [board_key(w5)])
+        p = dict(posting(w12, "Software Engineer", "https://a/1", job_id="1"), match="generic")
+        files = {"paced-workday-wd12": ([p], [{"board": board_key(w12), "ats": "workday", "cluster": "wd12",
+                                               "ok": True, "status": 200, "jobs": 1, "seconds": 1.0,
+                                               "throttled": 0, "skipped": False}]),
+                 "paced-recruitee": ([], [{"board": board_key(rec), "ats": "recruitee", "ok": True,
+                                           "status": 200, "jobs": 0, "seconds": 1.0, "throttled": 0,
+                                           "skipped": False}]),
+                 "paced-blocked": ([], needs)}
+        for tag, (posts, rep) in files.items():
+            with open(os.path.join(self.d, f"postings-{tag}.jsonl"), "w", encoding="utf-8") as f:
+                f.writelines(json.dumps(x) + "\n" for x in posts)
+            with open(os.path.join(self.d, f"report-{tag}.json"), "w", encoding="utf-8") as f:
+                json.dump(rep, f)
+        self.shard(0, [], [])
+        out, man, _ = cli.merge(self.d, 1, [w12, w5, w8, rec, self.ga], [], {}, "2026-12-07T00:00:00Z",
+                                blocked=frozenset({"wd5"}))
+        self.assertEqual([x["id"] for x in out], [p["id"]])
+        self.assertEqual(man["paced_job"]["groups_reported"], ["recruitee", "workday-wd12"])
+        self.assertEqual(man["paced_job"]["groups_missing"], ["workday-wd8"])   # its job never reported
+        self.assertEqual(man["boards"]["needs_other_ip"], {"total": 1, "by_cluster": {"wd5": 1}})
+        self.assertEqual(man["boards"]["polled"], 2)
+
+    def test_poll_paced_with_groups_polls_only_those_and_leaves_needs_ip_to_the_plan(self):
+        bs = [wd("a", "wd12"), wd("b", "wd8"), wd("c", "wd5")]
+        polled = []
+
+        def poll(b, pace):
+            polled.append(b["company"])
+            return []
+        _, report = paced.poll_paced(bs, {}, blocked=frozenset({"wd5"}), poll=poll, groups=["workday-wd8"],
+                                     pace_factory=lambda g: paced.ClusterPace(clock=FakeClock(),
+                                                                              sleep=lambda d: None))
+        self.assertEqual(polled, ["b"])
+        self.assertEqual([r["board"] for r in report], [board_key(bs[1])])
+
+    def test_paced_plan_cli_writes_groups_output_and_blocked_report(self):
+        bd = os.path.join(self.d, "boards")
+        os.makedirs(bd)
+        boards.write(os.path.join(bd, "x.ndjson"), [wd("a", "wd12"), wd("b", "wd5"),
+                                                    {"company": "P", "ats": "personio", "slug": "p"}])
+        gh_out, out = os.path.join(self.d, "gh_out"), os.path.join(self.d, "out")
+        with mock.patch.dict(os.environ, {"GITHUB_ACTIONS": "true", "GITHUB_OUTPUT": gh_out}):
+            cli.main(["paced-plan", "--boards", bd, "--out", out])
+        self.assertEqual(open(gh_out).read(), 'groups=["personio", "workday-wd12"]\n')
+        with open(os.path.join(out, "report-paced-blocked.json"), encoding="utf-8") as f:
+            self.assertEqual([r["cluster"] for r in json.load(f)], ["wd5"])
+        self.assertEqual(paced.expected_minutes("workday-wd12", 300), 60.0)
+        self.assertEqual(paced.expected_minutes("personio", 600), 10.0)
+
     def test_cli_roundtrip(self):
         bd = os.path.join(self.d, "boards")
         os.makedirs(bd)

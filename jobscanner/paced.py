@@ -11,7 +11,9 @@ Groups:
   (env SCANNER_PERSONIO_GAP): it was throttled far less than Recruitee
   (5% of polls at 16 concurrent, against Recruitee's 67%).
 
-Groups run in parallel (one thread each); inside a group, requests go one at a
+On Actions each group runs as its own job (one runner per group; `paced-plan`
+lists them, `poll-paced --group` polls one). Run locally without --group, the
+groups run in parallel, one thread each. Inside a group, requests go one at a
 time and start at least the group's gap apart. A 429 doubles that group's gap
 (up to BACKOFF_MAX); any other answer resets it. After STOP_AFTER 429s in a row
 the group stops for this run: its remaining boards are reported as skipped (no
@@ -55,6 +57,34 @@ def cluster_of(b: dict) -> str:
 def group_of(b: dict) -> str:
     """'workday:wd12', 'recruitee', 'personio'."""
     return f"workday:{cluster_of(b)}" if b.get("ats") == "workday" else b.get("ats", "")
+
+
+def group_id(group: str) -> str:
+    """A group's name for job, artifact and file names: 'workday:wd12' -> 'workday-wd12'."""
+    return group.replace(":", "-")
+
+
+def gap_of(group: str) -> float:
+    return GAPS.get(group.split(":")[0].split("-")[0], GAP)
+
+
+def plan(all_boards: list[dict], st: dict, blocked: frozenset, families=FAMILIES) -> tuple[dict, list[dict]]:
+    """({group id: live boards to poll}, needs_other_ip report entries) for one pass."""
+    by_group, needs = defaultdict(list), []
+    for b in all_boards:
+        if b.get("ats") not in families or state_mod.retired(st, board_key(b)):
+            continue
+        if b["ats"] == "workday" and cluster_of(b) in blocked:
+            needs.append(_entry(b, needs_other_ip=True, error="needs a non-GitHub IP"))
+        else:
+            by_group[group_id(group_of(b))].append(b)
+    return dict(sorted(by_group.items())), needs
+
+
+def expected_minutes(group: str, boards: int) -> float:
+    """Wall time with no throttling: one request per board, the group's gap apart
+    (Workday boards past one page add a request each, so treat Workday's as a floor)."""
+    return round(boards * gap_of(group) / 60, 1)
 
 
 def blocked_clusters(env=None) -> frozenset:
@@ -158,23 +188,19 @@ def poll_cluster(boards: list[dict], pace: ClusterPace, poll=None) -> tuple[list
 
 
 def _default_pace(group: str) -> ClusterPace:
-    return ClusterPace(gap=GAPS.get(group.split(":")[0], GAP))
+    return ClusterPace(gap=gap_of(group))
 
 
 def poll_paced(all_boards: list[dict], st: dict, blocked=None, pace_factory=None, poll=None,
-               families=FAMILIES) -> tuple[list[tuple], list[dict]]:
+               families=FAMILIES, groups=None) -> tuple[list[tuple], list[dict]]:
     """Poll every live board of `families`. Returns ((board, jobs) pairs, report entries).
-    pace_factory(group) -> ClusterPace."""
+    pace_factory(group id) -> ClusterPace. groups: only these group ids (one job's
+    share on Actions); the needs_other_ip entries then come from paced-plan instead."""
     blocked = blocked_clusters() if blocked is None else blocked
     pace_factory = pace_factory or _default_pace
-    by_group, report = defaultdict(list), []
-    for b in all_boards:
-        if b.get("ats") not in families or state_mod.retired(st, board_key(b)):
-            continue
-        if b["ats"] == "workday" and cluster_of(b) in blocked:
-            report.append(_entry(b, needs_other_ip=True, error="needs a non-GitHub IP"))
-        else:
-            by_group[group_of(b)].append(b)
+    by_group, report = plan(all_boards, st, blocked, families)
+    if groups is not None:
+        by_group, report = {g: bs for g, bs in by_group.items() if g in set(groups)}, []
     found = []
     if by_group:
         with ThreadPoolExecutor(max_workers=len(by_group)) as ex:

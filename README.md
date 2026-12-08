@@ -28,7 +28,9 @@ Every row links to the employer's own posting, never to an aggregator.
 The board list is in `boards/`:
 
 - `registry.ndjson` comes from the career-ops employer registry.
-- `discovered.ndjson` holds boards found in public job links.
+- `discovered.ndjson` holds boards found in public job links, and boards whose URLs appear in the Common Crawl
+  URL index (`"source": "common crawl index"`; only the ATS and board name are taken from a URL). Boards that
+  turn out dead retire after 404/410 on 4 polls, and empty ones are flagged, like any other board.
 
 Each line is one board, for example:
 
@@ -43,10 +45,10 @@ Each line is one board, for example:
 - **Concurrency:** each runner caps itself at 32 concurrent requests in total. Per ATS: Greenhouse and Ashby 8,
   Lever and SmartRecruiters 6, Teamtailor 3, Workable 2.
 - **Recruitee and Personio:** each sits behind one shared API, so neither is spread over the shards. One paced
-  job on one runner polls them, one request at a time per ATS across the whole run, at least 2 s apart for
+  job polls each of them on its own runner, one request at a time across the whole run, at least 2 s apart for
   Recruitee and 1 s for Personio, with the backoff and stop described for Workday below.
-- **Workday:** the same paced job polls every Workday board. Boards are grouped by cluster (the `wdN` in
-  `<tenant>.<wdN>.myworkdayjobs.com`). Clusters run in parallel; within a cluster, one request at a time, at
+- **Workday:** boards are grouped by cluster (the `wdN` in
+  `<tenant>.<wdN>.myworkdayjobs.com`), and each cluster is its own paced job on its own runner: one request at a time, at
   least 12 s apart. A 429 doubles that cluster's gap (up to 2 minutes) and any other answer resets it; after 6
   429s in a row the cluster stops for the pass and its remaining boards are reported as skipped. The search
   sends Workday's own `searchText` ("engineer"), so most boards take one page.
