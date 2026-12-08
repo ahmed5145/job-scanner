@@ -11,7 +11,7 @@ from unittest import mock
 
 import requests
 
-from jobscanner import boards, cli, pollers, pool, state, titles, wdjob
+from jobscanner import boards, cli, pollers, pool, state, titles, paced
 from jobscanner.model import board_key, posting
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -269,10 +269,12 @@ class StateTests(unittest.TestCase):
 
 
 class ShardTests(unittest.TestCase):
-    def test_poll_shard_polls_every_live_board_but_workday(self):
+    def test_poll_shard_polls_every_live_board_but_the_paced_ones(self):
         gk = {"company": "G", "ats": "greenhouse", "slug": "g"}
         wd = {"company": "W", "ats": "workday", "wd_host": "w.wd5", "wd_tenant": "w", "wd_site": "Ext"}
         gone = {"company": "X", "ats": "lever", "slug": "x"}
+        rc = {"company": "R", "ats": "recruitee", "slug": "r"}
+        pe = {"company": "P", "ats": "personio", "slug": "p"}
         st = {board_key(gone): {"retired": "HTTP 404"}}
         seen = []
 
@@ -280,8 +282,8 @@ class ShardTests(unittest.TestCase):
             seen.extend(tasks)
             return [{"key": t[0], "family": t[1], "ok": True, "value": [], "status": 200, "seconds": 0.1,
                      "throttled": 0} for t in tasks]
-        _, report = cli.poll_shard([gk, wd, gone], st, 0, 1, run_polls_fn=fake_run)
-        self.assertEqual({r["board"] for r in report}, {board_key(gk)})  # Workday: the Workday job
+        _, report = cli.poll_shard([gk, wd, gone, rc, pe], st, 0, 1, run_polls_fn=fake_run)
+        self.assertEqual({r["board"] for r in report}, {board_key(gk)})  # the paced job takes the others
 
 
 class FakeClock:
@@ -302,11 +304,11 @@ def wd(name, cluster):
 
 class WorkdayJobTests(unittest.TestCase):
     def test_blocked_clusters_on_actions_only_with_override(self):
-        self.assertEqual(wdjob.blocked_clusters({"GITHUB_ACTIONS": "true"}), {"wd1", "wd3", "wd5", "wd103"})
-        self.assertEqual(wdjob.blocked_clusters({}), frozenset())
-        self.assertEqual(wdjob.blocked_clusters({"GITHUB_ACTIONS": "true", "SCANNER_WORKDAY_SKIP": "none"}),
+        self.assertEqual(paced.blocked_clusters({"GITHUB_ACTIONS": "true"}), {"wd1", "wd3", "wd5", "wd103"})
+        self.assertEqual(paced.blocked_clusters({}), frozenset())
+        self.assertEqual(paced.blocked_clusters({"GITHUB_ACTIONS": "true", "SCANNER_WORKDAY_SKIP": "none"}),
                          frozenset())
-        self.assertEqual(wdjob.blocked_clusters({"SCANNER_WORKDAY_SKIP": "wd5, wd1"}), {"wd1", "wd5"})
+        self.assertEqual(paced.blocked_clusters({"SCANNER_WORKDAY_SKIP": "wd5, wd1"}), {"wd1", "wd5"})
 
     def test_blocked_boards_never_called_and_reported_apart(self):
         called = []
@@ -319,8 +321,8 @@ class WorkdayJobTests(unittest.TestCase):
         bs = [wd("a", "wd5"), wd("b", "wd12"), wd("c", "wd1"), wd("d", "wd103"), wd("e", "wd108"), wd("f", "wd3"),
               {"company": "G", "ats": "greenhouse", "slug": "g"}, wd("r", "wd12")]
         st = {board_key(bs[-1]): {"retired": "HTTP 404"}}
-        found, report = wdjob.poll_workday(bs, st, blocked=wdjob.BLOCKED_ON_ACTIONS, poll=poll,
-                                           pace_factory=lambda: wdjob.ClusterPace(clock=FakeClock(), sleep=lambda d: None))
+        found, report = paced.poll_paced(bs, st, blocked=paced.BLOCKED_ON_ACTIONS, poll=poll,
+                                         pace_factory=lambda g: paced.ClusterPace(clock=FakeClock(), sleep=lambda d: None))
         self.assertEqual(sorted(called), ["b.wd12", "e.wd108"])
         needs = {r["board"]: r["cluster"] for r in report if r.get("needs_other_ip")}
         self.assertEqual(sorted(needs.values()), ["wd1", "wd103", "wd3", "wd5"])
@@ -329,7 +331,7 @@ class WorkdayJobTests(unittest.TestCase):
 
     def test_pace_spaces_a_cluster_backs_off_and_stops(self):
         clock = FakeClock()
-        pace = wdjob.ClusterPace(gap=12, clock=clock, sleep=clock.sleep)
+        pace = paced.ClusterPace(gap=12, clock=clock, sleep=clock.sleep)
         pace.wait(); pace.answer(200)
         pace.wait(); pace.answer(429)                    # 12 s after the first; gap -> 24
         pace.wait(); pace.answer(200)                    # waited 24, then reset
@@ -339,8 +341,8 @@ class WorkdayJobTests(unittest.TestCase):
         for _ in range(6):
             pace.wait(); pace.answer(429)
         self.assertTrue(pace.stopped)
-        self.assertLessEqual(max(clock.slept), wdjob.BACKOFF_MAX)
-        with self.assertRaises(wdjob.ClusterStopped):
+        self.assertLessEqual(max(clock.slept), paced.BACKOFF_MAX)
+        with self.assertRaises(paced.ClusterStopped):
             pace.wait()
 
     def test_stopped_cluster_skips_the_rest_without_calling(self):
@@ -352,8 +354,8 @@ class WorkdayJobTests(unittest.TestCase):
             pace.answer(429)
             raise http_error(429)
         clock = FakeClock()
-        pace = wdjob.ClusterPace(clock=clock, sleep=clock.sleep, stop_after=2)
-        _, report = wdjob.poll_cluster([wd(x, "wd12") for x in "abcd"], pace, poll)
+        pace = paced.ClusterPace(clock=clock, sleep=clock.sleep, stop_after=2)
+        _, report = paced.poll_cluster([wd(x, "wd12") for x in "abcd"], pace, poll)
         self.assertEqual(calls, ["a", "b"])               # c and d: cluster stopped, never called
         self.assertEqual([r["skipped"] for r in report], [False, False, True, True])
         self.assertEqual([r["status"] for r in report], [429, 429, 429, 429])
@@ -367,7 +369,7 @@ class WorkdayJobTests(unittest.TestCase):
                 return {"jobPostings": [{"title": "Software Engineer", "externalPath": "/job/x_R1",
                                          "postedOn": "Posted Today", "locationsText": "NYC"}]}
         clock = FakeClock()
-        pace = wdjob.ClusterPace(clock=clock, sleep=clock.sleep)
+        pace = paced.ClusterPace(clock=clock, sleep=clock.sleep)
         with mock.patch.object(pollers.http, "post_json", return_value=R()) as pj:
             jobs = pollers.workday(wd("a", "wd12"), pace)
         self.assertEqual(pj.call_args.args[1]["searchText"], "engineer")
@@ -376,6 +378,46 @@ class WorkdayJobTests(unittest.TestCase):
             with self.assertRaises(requests.HTTPError):
                 pollers.workday(wd("a", "wd12"), pace)
         self.assertEqual((pace.throttled, pace.gap), (1, 24))
+
+
+class PacedFamiliesTests(unittest.TestCase):
+    def test_recruitee_and_personio_one_group_each_one_at_a_time_with_gap(self):
+        clocks, order = {}, []
+
+        def factory(g):
+            c = clocks[g] = FakeClock()
+            return paced.ClusterPace(gap=paced.GAPS[g.split(":")[0]], clock=c, sleep=c.sleep)
+
+        def fake(ats):
+            def poll(b):
+                order.append(b["slug"])
+                return []
+            return poll
+        bs = [{"company": f"R{i}", "ats": "recruitee", "slug": f"r{i}"} for i in range(3)]
+        bs += [{"company": f"P{i}", "ats": "personio", "slug": f"p{i}"} for i in range(2)]
+        bs += [{"company": "G", "ats": "greenhouse", "slug": "g"}]
+        with mock.patch.dict(pollers.POLLERS, {"recruitee": fake("recruitee"), "personio": fake("personio")}):
+            _, report = paced.poll_paced(bs, {}, blocked=frozenset(), pace_factory=factory)
+        self.assertEqual(sorted(clocks), ["personio", "recruitee"])
+        self.assertEqual(clocks["recruitee"].slept, [2.0, 2.0])   # one at a time, 2 s apart
+        self.assertEqual(clocks["personio"].slept, [1.0])
+        self.assertEqual(len(report), 5)                           # greenhouse stays in the shards
+        self.assertEqual({r["group"] for r in report}, {"recruitee", "personio"})
+
+    def test_recruitee_429_backs_off_then_stops_the_family(self):
+        clock = FakeClock()
+        pace = paced.ClusterPace(gap=2, clock=clock, sleep=clock.sleep, stop_after=3)
+        calls = []
+
+        def boom(b):
+            calls.append(b["slug"])
+            raise http_error(429)
+        bs = [{"company": f"R{i}", "ats": "recruitee", "slug": f"r{i}"} for i in range(5)]
+        _, report = paced.poll_cluster(bs, pace, paced.one_request(boom))
+        self.assertEqual(calls, ["r0", "r1", "r2"])
+        self.assertEqual(clock.slept, [4.0, 8.0])                  # 2 s doubled after each 429
+        self.assertEqual([r["skipped"] for r in report], [False, False, False, True, True])
+        self.assertEqual([r["status"] for r in report], [429] * 5)
 
 
 class BoardTests(unittest.TestCase):
@@ -434,12 +476,12 @@ class MergeTests(unittest.TestCase):
         self.assertNotIn("empty", st["greenhouse:b"])  # a throttled poll never counts as empty
         self.assertEqual(st["greenhouse:a"]["last_polled"], "2026-12-07T00:00:00Z")
 
-    def test_workday_job_merged_and_needs_ip_counted_apart(self):
+    def test_paced_job_merged_and_needs_ip_counted_apart(self):
         wa, wb = wd("a", "wd12"), wd("b", "wd5")
         p = dict(posting(wa, "Software Engineer", "https://a/1", job_id="1"), match="generic")
-        with open(os.path.join(self.d, "postings-workday.jsonl"), "w", encoding="utf-8") as f:
+        with open(os.path.join(self.d, "postings-paced.jsonl"), "w", encoding="utf-8") as f:
             f.write(json.dumps(p) + "\n")
-        with open(os.path.join(self.d, "report-workday.json"), "w", encoding="utf-8") as f:
+        with open(os.path.join(self.d, "report-paced.json"), "w", encoding="utf-8") as f:
             json.dump([{"board": board_key(wa), "ats": "workday", "cluster": "wd12", "ok": True, "status": 200,
                         "jobs": 1, "seconds": 1.0, "throttled": 0, "skipped": False},
                        {"board": board_key(wb), "ats": "workday", "cluster": "wd5", "ok": False, "status": None,
@@ -448,7 +490,7 @@ class MergeTests(unittest.TestCase):
         st = {board_key(wb): {"last_polled": "2026-12-01T00:00:00Z", "empty": 2}}
         out, man, st = cli.merge(self.d, 1, [wa, wb], [], st, "2026-12-07T00:00:00Z")
         self.assertEqual([x["id"] for x in out], [p["id"]])
-        self.assertEqual(man["workday_job"], {"reported": True})
+        self.assertEqual(man["paced_job"]["reported"], True)
         self.assertEqual(man["shards"], {"expected": 1, "reported": 1, "missing": []})
         self.assertEqual((man["boards"]["polled"], man["boards"]["ok"], man["boards"]["failed"]), (1, 1, 0))
         self.assertEqual(man["boards"]["needs_other_ip"], {"total": 1, "by_cluster": {"wd5": 1}})
@@ -460,10 +502,10 @@ class MergeTests(unittest.TestCase):
         state.record(st, board_key(wb), True, 3, 200, "2026-12-08T00:00:00Z")  # polled later (another IP)
         self.assertNotIn("needs_other_ip", st[board_key(wb)])
 
-    def test_missing_workday_job_is_reported(self):
+    def test_missing_paced_job_is_reported(self):
         self.shard(0, [], [])
         _, man, _ = cli.merge(self.d, 1, [self.ga], [], {}, "2026-12-07T00:00:00Z")
-        self.assertEqual(man["workday_job"], {"reported": False})
+        self.assertEqual(man["paced_job"]["reported"], False)
 
     def test_cli_roundtrip(self):
         bd = os.path.join(self.d, "boards")

@@ -167,7 +167,7 @@ def _days_or_old(d):
 def workday(b: dict, pace=None) -> list[dict]:
     """Newest postings matching searchText "engineer", up to WD_PAGES pages; stops
     early on a short page or a page older than WD_WINDOW_DAYS. `pace` (a
-    wdjob.ClusterPace) spaces the requests and sees every answer's status."""
+    paced.ClusterPace) spaces the requests and sees every answer's status."""
     host, tenant, site = b["wd_host"], b["wd_tenant"], b["wd_site"]
     endpoint = f"https://{host}.myworkdayjobs.com/wday/cxs/{tenant}/{site}/jobs"
     out = []

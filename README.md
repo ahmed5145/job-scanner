@@ -41,8 +41,11 @@ Each line is one board, for example:
 
 - **User-Agent:** every request sends `job-scanner/<version> (+<this repository's URL>; ...)`.
 - **Concurrency:** each runner caps itself at 32 concurrent requests in total. Per ATS: Greenhouse and Ashby 8,
-  Lever, SmartRecruiters and Recruitee 6, Personio 4, Teamtailor 3, Workable 2.
-- **Workday:** one job on one runner polls every Workday board. Boards are grouped by cluster (the `wdN` in
+  Lever and SmartRecruiters 6, Teamtailor 3, Workable 2.
+- **Recruitee and Personio:** each sits behind one shared API, so neither is spread over the shards. One paced
+  job on one runner polls them, one request at a time per ATS across the whole run, at least 2 s apart for
+  Recruitee and 1 s for Personio, with the backoff and stop described for Workday below.
+- **Workday:** the same paced job polls every Workday board. Boards are grouped by cluster (the `wdN` in
   `<tenant>.<wdN>.myworkdayjobs.com`). Clusters run in parallel; within a cluster, one request at a time, at
   least 12 s apart. A 429 doubles that cluster's gap (up to 2 minutes) and any other answer resets it; after 6
   429s in a row the cluster stops for the pass and its remaining boards are reported as skipped. The search
@@ -81,7 +84,7 @@ Every run replaces the assets on the release named **`snapshot`**:
 | File | What it is |
 |---|---|
 | `postings.jsonl.gz` | Every matching posting open on the boards this pass (gzip, one JSON object per line) |
-| `manifest.json` | When the pass ran; boards listed, polled, OK, failed, skipped by the throttle breaker and retired; Workday boards needing a non-GitHub IP, per cluster; whether the Workday job reported; counts per ATS; postings carried over |
+| `manifest.json` | When the pass ran; boards listed, polled, OK, failed, skipped by the throttle breaker and retired; Workday boards needing a non-GitHub IP, per cluster; whether the paced job reported; counts per ATS; postings carried over |
 | `board-health.json` | Retired boards (with the reason), boards flagged as empty, and Workday boards needing a non-GitHub IP (per cluster) |
 | `boards-state.json` | Per-board bookkeeping the next pass reads (first and last polled, streaks) |
 

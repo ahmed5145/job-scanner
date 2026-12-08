@@ -1,10 +1,10 @@
 name: scan
 
 # Three passes a day, off the top of the hour (GitHub delays and drops on-the-hour
-# scheduled runs first). Each pass: 4 shards poll every live board except Workday in
-# parallel; one Workday job polls the Workday boards on one runner, paced per cluster
-# (see jobscanner/wdjob.py); then one publish job merges them all and replaces the
-# assets on the `snapshot` release.
+# scheduled runs first). Each pass: 4 shards poll every live board except Workday,
+# Recruitee and Personio in parallel; one paced job polls those three on one runner,
+# one request at a time per group (Workday per cluster; see jobscanner/paced.py);
+# then one publish job merges them all and replaces the assets on the `snapshot` release.
 on:
   schedule:
     - cron: "37 1,9,17 * * *"
@@ -47,10 +47,12 @@ jobs:
           path: out/
           retention-days: 3
 
-  workday:
+  paced:
     runs-on: ubuntu-latest
-    # About 260 boards on the largest open cluster, 12 s apart: about an hour.
-    timeout-minutes: 120
+    # The longest group sets the time: Personio, 4,291 boards 1 s apart (about 72 min;
+    # about 55 once its dead boards retire), Recruitee 1,958 boards 2 s apart (about
+    # 65 min), Workday wd12 about 60 min. Backoff after 429s can stretch it.
+    timeout-minutes: 150
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -61,16 +63,16 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: gh release download snapshot -p boards-state.json -D prev || echo "no previous snapshot"
-      - name: Poll Workday (one runner; wd1, wd3, wd5 and wd103 are not called from GitHub)
-        run: python -m jobscanner poll-workday --state prev/boards-state.json --out out
+      - name: Poll Workday, Recruitee and Personio, paced (wd1, wd3, wd5 and wd103 are not called from GitHub)
+        run: python -m jobscanner poll-paced --state prev/boards-state.json --out out
       - uses: actions/upload-artifact@v4
         with:
-          name: shard-workday
+          name: shard-paced
           path: out/
           retention-days: 3
 
   publish:
-    needs: [poll, workday]
+    needs: [poll, paced]
     if: ${{ !cancelled() }}   # publish even when some shards failed; the manifest lists them
     runs-on: ubuntu-latest
     timeout-minutes: 20

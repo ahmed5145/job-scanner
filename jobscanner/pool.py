@@ -29,7 +29,7 @@ from concurrent.futures import ThreadPoolExecutor
 GLOBAL_CAP = 32
 PER_HOST = 4
 # Concurrent Workday polls per runner when Workday goes through this pool. The
-# scan workflow doesn't do that any more: the Workday job (wdjob.py) paces
+# scan workflow doesn't do that any more: the paced job (paced.py) paces
 # Workday per cluster instead. Kept for other callers; SCANNER_WORKDAY_CAP raises it.
 WORKDAY_CAP = max(1, int(os.environ.get("SCANNER_WORKDAY_CAP", "1") or 1))
 # Concurrent polls per family on one runner. The JSON APIs ran at these levels
