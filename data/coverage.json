@@ -1,0 +1,153 @@
+{
+ "schema": 1,
+ "generated_at": "2026-12-13T02:48:09Z",
+ "shards": {
+  "expected": 4,
+  "reported": 4,
+  "missing": []
+ },
+ "paced_job": {
+  "reported": true,
+  "families": [
+   "workday",
+   "recruitee",
+   "personio"
+  ],
+  "groups_reported": [
+   "personio",
+   "recruitee",
+   "workday-wd10",
+   "workday-wd102",
+   "workday-wd105",
+   "workday-wd107",
+   "workday-wd108",
+   "workday-wd115",
+   "workday-wd116",
+   "workday-wd12",
+   "workday-wd501",
+   "workday-wd502",
+   "workday-wd503",
+   "workday-wd504"
+  ],
+  "groups_missing": []
+ },
+ "boards": {
+  "listed": 40796,
+  "retired": 3212,
+  "polled": 33556,
+  "ok": 32008,
+  "failed": 1548,
+  "flagged_empty": 3200,
+  "skipped_breaker": 1328,
+  "needs_other_ip": {
+   "total": 4034,
+   "by_cluster": {
+    "wd1": 1672,
+    "wd103": 179,
+    "wd3": 1013,
+    "wd5": 1170
+   }
+  }
+ },
+ "postings": {
+  "total": 16309,
+  "carried_over": 389
+ },
+ "by_ats": {
+  "ashby": {
+   "polled": 3939,
+   "ok": 3935,
+   "throttled": 0,
+   "skipped_breaker": 0,
+   "poll_seconds": 177.2,
+   "failed": 4,
+   "failed_404": 4,
+   "postings": 3959
+  },
+  "greenhouse": {
+   "polled": 6381,
+   "ok": 6376,
+   "throttled": 121,
+   "skipped_breaker": 0,
+   "poll_seconds": 333.8,
+   "failed": 5,
+   "failed_404": 5,
+   "postings": 4791
+  },
+  "lever": {
+   "polled": 1915,
+   "ok": 1915,
+   "throttled": 0,
+   "skipped_breaker": 0,
+   "poll_seconds": 991.1,
+   "postings": 1487
+  },
+  "personio": {
+   "polled": 4465,
+   "ok": 4463,
+   "throttled": 0,
+   "skipped_breaker": 0,
+   "poll_seconds": 1716.0,
+   "failed": 2,
+   "failed_404": 2,
+   "postings": 383
+  },
+  "recruitee": {
+   "polled": 2167,
+   "failed": 10,
+   "throttled": 0,
+   "skipped_breaker": 0,
+   "poll_seconds": 601.4,
+   "failed_403": 7,
+   "ok": 2157,
+   "failed_other": 1,
+   "failed_503": 2,
+   "postings": 387
+  },
+  "smartrecruiters": {
+   "polled": 5734,
+   "ok": 5732,
+   "throttled": 0,
+   "skipped_breaker": 0,
+   "poll_seconds": 1306.4,
+   "failed": 2,
+   "failed_400": 1,
+   "failed_401": 1,
+   "postings": 2694
+  },
+  "teamtailor": {
+   "polled": 3026,
+   "ok": 3022,
+   "throttled": 0,
+   "skipped_breaker": 0,
+   "poll_seconds": 1573.6,
+   "failed": 4,
+   "failed_other": 4,
+   "postings": 534
+  },
+  "workable": {
+   "polled": 4860,
+   "ok": 3583,
+   "throttled": 246,
+   "skipped_breaker": 1156,
+   "poll_seconds": 250.1,
+   "failed": 1277,
+   "failed_429": 1277,
+   "postings": 1633
+  },
+  "workday": {
+   "polled": 1069,
+   "ok": 825,
+   "throttled": 66,
+   "skipped_breaker": 172,
+   "poll_seconds": 474.7,
+   "failed": 244,
+   "failed_403": 1,
+   "failed_429": 238,
+   "failed_422": 4,
+   "failed_404": 1,
+   "needs_other_ip": 4034,
+   "postings": 441
+  }
+ }
+}
