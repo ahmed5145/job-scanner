@@ -75,6 +75,10 @@ Each line is one board, for example:
 - names a technology graduate scheme, or
 - is a plain software-role title with no seniority word ("Backend Engineer").
 
+Support-engineer titles ("Support Engineer", "Technical Support Engineer") are also kept, under their own `match`
+kind, `support`. The title can't tell a coding role from a help desk one, so read the description before using them.
+IT support, help desk, desktop, field, hardware, call center and night-shift titles are dropped.
+
 Senior, staff, lead, manager and level II+ titles are dropped, as are internships, co-ops, working-student and
 placement roles, and non-software engineering disciplines (mechanical, civil, hardware ...). The filter is
 deliberately broad: it errs towards keeping a title. Apply your own stricter rules downstream.
@@ -103,7 +107,8 @@ A posting:
 - `id`: `<ats>:<ats_job_id>`, or `url:<url>` when the ATS gives no id. Stable across runs.
 - `posted_at`: the ATS's own date when it gives one. Workday gives "Posted 3 Days Ago", so its dates are
   approximate (`posted_at_approx: true`).
-- `match`: `strong` for an early-career signal, `generic` for a plain software title.
+- `match`: `strong` for an early-career signal, `generic` for a plain software title, `support` for a
+  support-engineer title. Filter on `strong` and `generic` for software roles only.
 - `first_seen` / `last_seen`: when this dataset first and last saw the posting. When a board's poll fails, its
   postings from the previous snapshot are carried over (with their old `last_seen`) for up to 3 days, so one
   failed poll doesn't make postings vanish.

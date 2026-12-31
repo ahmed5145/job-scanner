@@ -47,6 +47,20 @@ class TitleTests(unittest.TestCase):
                   "Engineering Manager", "Account Executive", "", "Software Engineer_Summer 2027"):
             self.assertIsNone(titles.match_kind(t), t)
 
+    def test_support_engineer_titles_are_their_own_kind(self):
+        for t in ("Support Engineer", "Technical Support Engineer - US", "Developer Support Engineer",
+                  "Associate Support Engineer", "Technical Support Associate", "Product Support Technician",
+                  "Support Engineer I (Weekend Shift)"):
+            self.assertEqual(titles.match_kind(t), "support", t)
+
+    def test_support_titles_that_stay_out(self):
+        for t in ("Senior Support Engineer", "Support Engineer II", "Technical Support Engineer 3",
+                  "Technical Support Manager", "Support Engineer Intern", "Field Support Engineer",
+                  "Hardware Support Engineer", "IT Support Engineer", "Desktop Support Technician",
+                  "Help Desk Technical Support", "Technical Support Engineer (Night Shift)",
+                  "Technical Support - Call Center", "Support Associate", "Customer Support Representative"):
+            self.assertIsNone(titles.match_kind(t), t)
+
     def test_member_of_technical_staff_is_not_staff(self):
         self.assertEqual(titles.match_kind("Member of Technical Staff, New Grad"), "strong")
 
